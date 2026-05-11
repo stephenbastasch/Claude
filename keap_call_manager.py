@@ -11,14 +11,8 @@ Usage: python keap_call_manager.py  (or double-click run_call_manager.bat)
 import sys
 import io
 import os
-import json
 import time
 from datetime import datetime, timedelta
-
-# Fix Windows console encoding
-if sys.platform == "win32":
-    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
-    sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding="utf-8", errors="replace")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -49,15 +43,21 @@ def _token_expired(tokens: dict) -> bool:
         return True
 
 
+def _force_refresh():
+    tokens    = krt.load_tokens(TOKENS_JSON)
+    refreshed = krt.keap_refresh(tokens["refresh_token"], krt.CLIENT_ID, krt.CLIENT_SECRET)
+    now = int(time.time())
+    refreshed["created_at"] = now
+    refreshed["expires_at"] = now + int(refreshed.get("expires_in", 0))
+    tokens.update(refreshed)
+    krt.save_tokens(TOKENS_JSON, tokens)
+
+
 def _access_token() -> str:
     tokens = krt.load_tokens(TOKENS_JSON)
     if _token_expired(tokens):
-        refreshed = krt.keap_refresh(tokens["refresh_token"], krt.CLIENT_ID, krt.CLIENT_SECRET)
-        now = int(time.time())
-        refreshed["created_at"] = now
-        refreshed["expires_at"] = now + int(refreshed.get("expires_in", 0))
-        tokens.update(refreshed)
-        krt.save_tokens(TOKENS_JSON, tokens)
+        _force_refresh()
+        tokens = krt.load_tokens(TOKENS_JSON)
     return tokens["access_token"]
 
 
@@ -69,13 +69,7 @@ def keap_get(path: str, params=None) -> dict:
     url = f"{KEAP_API_BASE}{path}"
     r = requests.get(url, headers=_headers(), params=params or {}, timeout=60)
     if r.status_code == 401:
-        tokens = krt.load_tokens(TOKENS_JSON)
-        refreshed = krt.keap_refresh(tokens["refresh_token"], krt.CLIENT_ID, krt.CLIENT_SECRET)
-        now = int(time.time())
-        refreshed["created_at"] = now
-        refreshed["expires_at"] = now + int(refreshed.get("expires_in", 0))
-        tokens.update(refreshed)
-        krt.save_tokens(TOKENS_JSON, tokens)
+        _force_refresh()
         r = requests.get(url, headers=_headers(), params=params or {}, timeout=60)
     r.raise_for_status()
     return r.json() if "application/json" in r.headers.get("Content-Type", "") else {}
@@ -85,16 +79,19 @@ def keap_post(path: str, data: dict) -> dict:
     url = f"{KEAP_API_BASE}{path}"
     r = requests.post(url, headers=_headers(), json=data, timeout=60)
     if r.status_code == 401:
-        tokens = krt.load_tokens(TOKENS_JSON)
-        refreshed = krt.keap_refresh(tokens["refresh_token"], krt.CLIENT_ID, krt.CLIENT_SECRET)
-        now = int(time.time())
-        refreshed["created_at"] = now
-        refreshed["expires_at"] = now + int(refreshed.get("expires_in", 0))
-        tokens.update(refreshed)
-        krt.save_tokens(TOKENS_JSON, tokens)
+        _force_refresh()
         r = requests.post(url, headers=_headers(), json=data, timeout=60)
     r.raise_for_status()
     return r.json() if "application/json" in r.headers.get("Content-Type", "") else {}
+
+
+def keap_delete(path: str) -> bool:
+    url = f"{KEAP_API_BASE}{path}"
+    r = requests.delete(url, headers=_headers(), timeout=60)
+    if r.status_code == 401:
+        _force_refresh()
+        r = requests.delete(url, headers=_headers(), timeout=60)
+    return r.status_code in (200, 204)
 
 
 # ============================================================================
@@ -205,11 +202,11 @@ def was_shown_this_session(contact_id: int) -> bool:
 # ============================================================================
 # KEAP DATA FETCH
 # ============================================================================
-def get_active_opportunities(limit: int = 200) -> list:
+def get_active_opportunities() -> list:
     """Fetch all active (non-won/lost) opportunities."""
     all_opps = []
     page = 0
-    while len(all_opps) < limit:
+    while True:
         data  = keap_get("/opportunities", params={"page": page, "page_size": 200})
         items = data if isinstance(data, list) else data.get("opportunities", [])
         if not items:
@@ -233,20 +230,19 @@ def get_contact_detail(contact_id: int) -> dict:
         return {}
 
 
+def delete_opportunity(opp_id: int) -> bool:
+    return keap_delete(f"/opportunities/{opp_id}")
+
+
 # ============================================================================
 # SCORING / QUEUE BUILDING
 # ============================================================================
-def score_opportunity(opp: dict) -> float:
-    contact    = opp.get("contact", {})
-    contact_id = contact.get("id") if isinstance(contact, dict) else None
-    days       = days_since_last_call(contact_id) if contact_id else 9999
-
+def score_opportunity(opp: dict, days: float) -> float:
     value = 0
     try:
         value = float(opp.get("projected_revenue_high") or opp.get("value") or 0)
     except (TypeError, ValueError):
         pass
-
     days_score  = min(days, 90) / 90
     value_score = min(value, 100000) / 100000
     return days_score * 0.6 + value_score * 0.4
@@ -255,15 +251,19 @@ def score_opportunity(opp: dict) -> float:
 def build_call_queue() -> list:
     opps          = get_active_opportunities()
     seen_contacts = {}
+    days_cache    = {}
 
     for opp in opps:
         contact = opp.get("contact", {})
         cid     = contact.get("id") if isinstance(contact, dict) else None
         if cid is None:
             continue
-        score = score_opportunity(opp)
+        if cid not in days_cache:
+            days_cache[cid] = days_since_last_call(cid)
+        days  = days_cache[cid]
+        score = score_opportunity(opp, days)
         if cid not in seen_contacts or score > seen_contacts[cid]["score"]:
-            seen_contacts[cid] = {"opp": opp, "score": score}
+            seen_contacts[cid] = {"opp": opp, "score": score, "days": days}
 
     ranked = sorted(seen_contacts.values(), key=lambda x: x["score"], reverse=True)
 
@@ -302,23 +302,23 @@ def build_call_queue() -> list:
         stage      = opp.get("stage") or {}
         stage_name = stage.get("name", "Unknown") if isinstance(stage, dict) else "Unknown"
 
-        days     = days_since_last_call(cid)
+        days     = item["days"]
         days_str = f"{int(days)}d ago" if days < 9999 else "never"
 
         queue.append({
-            "contact_id":  cid,
-            "name":        name,
-            "company":     company_name,
-            "phone":       phone,
-            "email":       email,
-            "opp_title":   opp.get("opportunity_title") or opp.get("title") or "Opportunity",
-            "opp_value":   value,
-            "stage":       stage_name,
-            "last_call":   days_str,
-            "score":       item["score"],
+            "contact_id": cid,
+            "opp_id":     opp.get("id"),
+            "name":       name,
+            "company":    company_name,
+            "phone":      phone,
+            "email":      email,
+            "opp_title":  opp.get("opportunity_title") or opp.get("title") or "Opportunity",
+            "opp_value":  value,
+            "stage":      stage_name,
+            "last_call":  days_str,
+            "score":      item["score"],
         })
 
-    # Contacts already shown this session go to the end
     new   = [q for q in queue if not was_shown_this_session(q["contact_id"])]
     shown = [q for q in queue if was_shown_this_session(q["contact_id"])]
     return new + shown
@@ -424,7 +424,7 @@ def print_scorecard():
 def run_call_session():
     print_separator("=", 60)
     print("  KEAP CALL MANAGER")
-    print("  Commands: c (called) | s (skip) | sc (scorecard) | q (quit)")
+    print("  Commands: c (called) | s (skip) | d (delete opp) | sc (scorecard) | q (quit)")
     print_separator("=", 60)
     print()
 
@@ -457,7 +457,7 @@ def run_call_session():
 
         item   = queue[idx]
         print_contact_card(item, idx + 1)
-        print("  [c] Called   [s] Skip   [sc] Scorecard   [q] Quit")
+        print("  [c] Called   [s] Skip   [d] Delete opp   [sc] Scorecard   [q] Quit")
         action = input("  > ").strip().lower()
 
         if action in ("q", "quit", "exit"):
@@ -471,6 +471,20 @@ def run_call_session():
             record_shown(item["contact_id"])
             print(f"  Skipping {item['name']}.\n")
             idx += 1
+
+        elif action in ("d", "delete"):
+            print(f"  Opportunity: {item['opp_title']}")
+            confirm = input("  Type 'yes' to permanently delete this opportunity: ").strip().lower()
+            if confirm == "yes":
+                ok = delete_opportunity(item["opp_id"])
+                if ok:
+                    print(f"  Deleted.\n")
+                    queue.pop(idx)
+                else:
+                    print(f"  Delete failed.\n")
+                    idx += 1
+            else:
+                print("  Cancelled.\n")
 
         elif action in ("c", "called", ""):
             print()
@@ -494,11 +508,14 @@ def run_call_session():
             idx += 1
 
         else:
-            print(f"  Unknown command '{action}'. Use: c / s / sc / q")
+            print(f"  Unknown command '{action}'. Use: c / s / d / sc / q")
 
     print("\n  Session ended.")
     print_scorecard()
 
 
 if __name__ == "__main__":
+    if sys.platform == "win32":
+        sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
+        sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding="utf-8", errors="replace")
     run_call_session()
