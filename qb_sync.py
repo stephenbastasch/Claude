@@ -125,7 +125,7 @@ TXNS = {
     "Deposit":               ([C("DepositLineRet", "DepositLine")], True, False),
     "JournalEntry":          ([C("JournalDebitLine", "JournalEntryDebitLine", "JournalDebitLine"),
                                C("JournalCreditLine", "JournalEntryCreditLine", "JournalCreditLine")],
-                              True, True),
+                              True, False),
     "InventoryAdjustment":   ([C("InventoryAdjustmentLineRet", "InventoryAdjustmentLine")], True, False),
     "BuildAssembly":         ([C("ComponentItemLineRet", "BuildAssemblyComponentItemLine",
                                  "ComponentItemLine")], False, False),
