@@ -4,3 +4,5 @@ __pycache__/
 *.pyc
 call_log.json
 queue_state.json
+qb_data/
+qb_backlog_lines.csv
