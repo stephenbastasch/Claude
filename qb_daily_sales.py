@@ -22,9 +22,12 @@ from qb import QB, num
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FROM = "lenexamc@gmail.com"
-TO = ["steve@lenexamc.com", "amy@lenexamc.com", "dave@lenexamc.com", "Colette@houseofaccounting.com"]
-MESSAGE = ("Dear Amy, Steve, Dave and Colette, this report will come every weekday at 4pm and is actually automated. "
-           "It runs off Steve's PC.  He will never turn it off.  It does need the server running, too.  "
+TO = ["steve@lenexamc.com", "amy@lenexamc.com", "dave@lenexamc.com", "Colette@houseofaccounting.com",
+      "katelyn@lenexamc.com", "paul@lenexamc.com", "andrew@lenexamc.com", "clark@lenexamc.com",
+      "thomas@lenexamc.com"]
+MESSAGE = ("Dear team, this report will come every weekday at 4pm and is actually automated. "
+           "It runs off Steve's PC.  He will never turn it off.  It does need the server running, too, "
+           "and QuickBooks open on Steve's PC.  "
            "God bless Claude.")
 
 os.makedirs(os.path.join(HERE, "qb_data"), exist_ok=True)
